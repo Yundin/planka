@@ -13,64 +13,45 @@ import { closePopup } from '../../../lib/popup';
 import store from '../../../store';
 import selectors from '../../../selectors';
 import entryActions from '../../../entry-actions';
-import { isListArchiveOrTrash } from '../../../utils/record-helpers';
 import { isActiveTextElement } from '../../../utils/element-helpers';
 import { isModifierKeyPressed } from '../../../utils/event-helpers';
 import { BoardShortcutsContext } from '../../../contexts';
 import Paths from '../../../constants/Paths';
-import {
-  BoardContexts,
-  BoardMembershipRoles,
-  BoardViews,
-  ListTypes,
-} from '../../../constants/Enums';
+import { BoardContexts, BoardViews } from '../../../constants/Enums';
 import CardActionsStep from '../../cards/CardActionsStep';
+import {
+  canArchiveCard,
+  canCopyCard,
+  canCutCard,
+  canEditCardDueDate,
+  canEditCardName,
+  canPasteCard,
+  canUseCardLabels,
+  canUseCardMembers,
+} from './shortcuts';
 
-const canCopyCard = (isManager, boardMembership) => {
-  if (isManager) {
-    return true;
-  }
-
-  return !!boardMembership && boardMembership.role === BoardMembershipRoles.EDITOR;
-};
-
-const canCutCard = (boardMembership) =>
-  !!boardMembership && boardMembership.role === BoardMembershipRoles.EDITOR;
-
-const canPasteCard = (boardMembership) =>
-  !!boardMembership && boardMembership.role === BoardMembershipRoles.EDITOR;
-
-const canEditCardName = (boardMembership, list) => {
-  if (isListArchiveOrTrash(list)) {
-    return false;
-  }
-
-  return !!boardMembership && boardMembership.role === BoardMembershipRoles.EDITOR;
-};
-
-const canArchiveCard = (boardMembership, list) => {
-  if (list.type === ListTypes.ARCHIVE) {
-    return false;
-  }
-
-  return !!boardMembership && boardMembership.role === BoardMembershipRoles.EDITOR;
-};
-
-const canUseCardMembers = (boardMembership, list) => {
-  if (isListArchiveOrTrash(list)) {
-    return false;
-  }
-
-  return !!boardMembership && boardMembership.role === BoardMembershipRoles.EDITOR;
-};
-
-const canUseCardLabels = (boardMembership, list) => {
-  if (isListArchiveOrTrash(list)) {
-    return false;
-  }
-
-  return !!boardMembership && boardMembership.role === BoardMembershipRoles.EDITOR;
-};
+/*
+ * Keyboard shortcuts that are active on a board while no text element is focused.
+ *
+ * Card under the cursor:
+ * - E / Enter — open card
+ * - T — edit card name
+ * - L — labels
+ * - M — members
+ * - D — due date (project cards only)
+ * - V — archive
+ * - Space — join / leave card
+ * - 1 ... 9, 0 — toggle label by position
+ *
+ * Board:
+ * - Q — toggle "cards assigned to me" filter
+ * - X — clear all filters
+ *
+ * With modifier (⌘ on macOS, Ctrl otherwise):
+ * - C — copy card under the cursor
+ * - X — cut card under the cursor
+ * - V — paste card into the list under the cursor
+ */
 
 const ShortcutsProvider = React.memo(({ children }) => {
   const { cardId, boardId } = useSelector(selectors.selectPath);
@@ -350,6 +331,101 @@ const ShortcutsProvider = React.memo(({ children }) => {
       }
     };
 
+    const handleCardDueDate = (event) => {
+      if (!selectedCardRef.current) {
+        return;
+      }
+
+      const state = store.getState();
+      const card = selectors.selectCardById(state, selectedCardRef.current.id);
+
+      if (!card || !card.isPersisted) {
+        return;
+      }
+
+      const boardMembership = selectors.selectCurrentUserMembershipForCurrentBoard(state);
+      const list = selectors.selectListById(state, card.listId);
+
+      if (!canEditCardDueDate(boardMembership, list, card)) {
+        return;
+      }
+
+      event.preventDefault();
+      selectedCardRef.current.openActions(CardActionsStep.StepTypes.EDIT_DUE_DATE);
+    };
+
+    const handleCardMembershipToggle = (event) => {
+      if (!selectedCardRef.current) {
+        return;
+      }
+
+      const state = store.getState();
+      const card = selectors.selectCardById(state, selectedCardRef.current.id);
+
+      if (!card || !card.isPersisted) {
+        return;
+      }
+
+      const boardMembership = selectors.selectCurrentUserMembershipForCurrentBoard(state);
+      const list = selectors.selectListById(state, card.listId);
+
+      if (!canUseCardMembers(boardMembership, list)) {
+        return;
+      }
+
+      const currentUserId = selectors.selectCurrentUserId(state);
+      const userIds = selectors.selectUserIdsByCardId(state, card.id) || [];
+
+      event.preventDefault();
+
+      if (userIds.includes(currentUserId)) {
+        dispatch(entryActions.removeUserFromCard(currentUserId, card.id));
+      } else {
+        dispatch(entryActions.addUserToCard(currentUserId, card.id));
+      }
+    };
+
+    const handleFilterByCurrentUserToggle = (event) => {
+      const state = store.getState();
+      const currentUserId = selectors.selectCurrentUserId(state);
+      const filterUserIds = selectors.selectFilterUserIdsForCurrentBoard(state) || [];
+
+      event.preventDefault();
+
+      if (filterUserIds.includes(currentUserId)) {
+        dispatch(entryActions.removeUserFromFilterInCurrentBoard(currentUserId));
+      } else {
+        dispatch(entryActions.addUserToFilterInCurrentBoard(currentUserId, true));
+      }
+    };
+
+    const handleFiltersClear = (event) => {
+      const state = store.getState();
+      const filterUserIds = selectors.selectFilterUserIdsForCurrentBoard(state) || [];
+      const filterLabelIds = selectors.selectFilterLabelIdsForCurrentBoard(state) || [];
+      const board = selectors.selectCurrentBoard(state);
+
+      const search = board && board.search;
+
+      if (filterUserIds.length === 0 && filterLabelIds.length === 0 && !search) {
+        return;
+      }
+
+      event.preventDefault();
+
+      filterUserIds.forEach((userId) => {
+        dispatch(entryActions.removeUserFromFilterInCurrentBoard(userId));
+      });
+
+      filterLabelIds.forEach((labelId) => {
+        dispatch(entryActions.removeLabelFromFilterInCurrentBoard(labelId));
+      });
+
+      if (search) {
+        dispatch(entryActions.searchInCurrentBoard(''));
+      }
+    };
+
     const handleKeyDown = (event) => {
       if (isActiveTextElement(event.target)) {
         return;
@@ -381,6 +457,10 @@ const ShortcutsProvider = React.memo(({ children }) => {
           handleCardOpen(event);
 
           break;
+        case 'KeyD':
+          handleCardDueDate(event);
+
+          break;
         case 'KeyL':
           handleCardLabels(event);
 
@@ -389,12 +469,24 @@ const ShortcutsProvider = React.memo(({ children }) => {
           handleCardMembers(event);
 
           break;
+        case 'KeyQ':
+          handleFilterByCurrentUserToggle(event);
+
+          break;
         case 'KeyT':
           handleCardNameEdit(event);
 
           break;
         case 'KeyV':
           handleCardArchive(event);
+
+          break;
+        case 'KeyX':
+          handleFiltersClear(event);
+
+          break;
+        case 'Space':
+          handleCardMembershipToggle(event);
 
           break;
         case 'Digit1':
